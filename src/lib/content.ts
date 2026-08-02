@@ -45,7 +45,7 @@ export const hero = {
     primary: { label: 'Book an Experience', href: '/booking' },
     secondary: { label: 'Watch Showreel', href: '#' },
   },
-  image: '/images/hero.png' as string | null,
+  image: '/images/IMG_4100.jpg' as string | null,
   imageAlt: 'DJ UCH performing at a live event',
 }
 
@@ -136,7 +136,7 @@ export const ctaSection = {
   headline: 'Something Unforgettable?',
   body: "Let's make your event legendary.",
   button: { label: 'Get in Touch', href: '/booking' },
-  image: '/images/cta-portrait.png' as string | null,
+  image: '/images/IMG_1999.JPG' as string | null,
   imageAlt: 'DJ UCH portrait',
   signature: '/images/uch-signature.png' as string | null,
 }
@@ -275,7 +275,7 @@ export const clients = {
         company: 'Global Financial Services Firm',
         eventType: 'Corporate Event',
         detail: '500+ Guests · Manhattan, New York',
-        image: '/images/client-story-1.png',
+        image: '/images/IMG_4098_2.jpg',
         imageAlt: 'Corporate gala in a New York venue',
       },
       {

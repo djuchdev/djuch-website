@@ -9,19 +9,31 @@ const requiredFields = [
   'message',
 ]
 
+const allowedOrigins = new Set([
+  'https://djuch.com',
+  'https://www.djuch.com',
+  'https://djuch.netlify.app',
+])
+
 const corsHeaders = {
-  'Access-Control-Allow-Origin': 'https://djuch.netlify.app',
   'Access-Control-Allow-Headers': 'content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 }
 
 const ghlApiBase = 'https://services.leadconnectorhq.com'
 
-function json(statusCode, body) {
+function corsHeadersForOrigin(origin) {
+  return {
+    ...corsHeaders,
+    ...(allowedOrigins.has(origin) ? { 'Access-Control-Allow-Origin': origin } : {}),
+  }
+}
+
+function json(statusCode, body, origin) {
   return {
     statusCode,
     headers: {
-      ...corsHeaders,
+      ...corsHeadersForOrigin(origin),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
@@ -320,30 +332,32 @@ async function sendToHighLevelWebhook(lead) {
 }
 
 exports.handler = async function handler(event) {
+  const origin = event.headers?.origin || event.headers?.Origin || ''
+
   if (event.httpMethod === 'OPTIONS') {
-    return { statusCode: 204, headers: corsHeaders, body: '' }
+    return { statusCode: 204, headers: corsHeadersForOrigin(origin), body: '' }
   }
 
   if (event.httpMethod !== 'POST') {
-    return json(405, { error: 'Method not allowed' })
+    return json(405, { error: 'Method not allowed' }, origin)
   }
 
   let payload
   try {
     payload = JSON.parse(event.body || '{}')
   } catch {
-    return json(400, { error: 'Invalid JSON payload' })
+    return json(400, { error: 'Invalid JSON payload' }, origin)
   }
 
   if (cleanString(payload.companyWebsite)) {
-    return json(200, { ok: true })
+    return json(200, { ok: true }, origin)
   }
 
   const lead = normalizeLead(payload)
   const errors = validateLead(lead)
 
   if (Object.keys(errors).length > 0) {
-    return json(400, { error: 'Validation failed', errors })
+    return json(400, { error: 'Validation failed', errors }, origin)
   }
 
   try {
@@ -352,12 +366,12 @@ exports.handler = async function handler(event) {
 
     if (!sentToApi && !sentToWebhook) {
       console.error('Missing HighLevel API and webhook configuration')
-      return json(503, { error: 'Booking intake is not configured yet' })
+      return json(503, { error: 'Booking intake is not configured yet' }, origin)
     }
   } catch (error) {
     console.error(error)
-    return json(502, { error: 'Booking intake failed' })
+    return json(502, { error: 'Booking intake failed' }, origin)
   }
 
-  return json(200, { ok: true })
+  return json(200, { ok: true }, origin)
 }
