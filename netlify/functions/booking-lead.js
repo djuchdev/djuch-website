@@ -20,7 +20,6 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 }
 
-const ghlApiBase = 'https://services.leadconnectorhq.com'
 
 function corsHeadersForOrigin(origin) {
   return {
@@ -37,14 +36,6 @@ function json(statusCode, body, origin) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
-  }
-}
-
-function ghlHeaders(token) {
-  return {
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
-    Version: '2021-07-28',
   }
 }
 
@@ -97,240 +88,82 @@ function validateLead(lead) {
   return errors
 }
 
-function buildBookingNote(lead) {
-  return [
-    'DJ UCH booking inquiry',
-    `Submitted: ${lead.submittedAt}`,
-    `Experience: ${lead.eventType}`,
-    `Event date: ${lead.eventDate}`,
-    lead.eventTime ? `Event time: ${lead.eventTime}` : '',
-    `Location: ${lead.location}`,
-    lead.guestCount ? `Guest count: ${lead.guestCount}` : '',
-    lead.budget ? `Budget: ${lead.budget}` : '',
-    lead.pageUrl ? `Page URL: ${lead.pageUrl}` : '',
-    '',
-    lead.message,
-  ].filter(Boolean).join('\n')
+// Bookings are stored in Netlify Forms (form "booking-inquiry", defined in public/booking-inquiry-form.html).
+// Netlify keeps every submission (Forms tab); the alert email goes out via Resend (sendBookingAlert below).
+// GoHighLevel is no longer used (Handyman, 2026-11-28, Uchenna: GHL cancelled before Dec 1).
+const FORM_NAME = 'booking-inquiry'
+const FORM_FIELDS = ['firstName', 'lastName', 'email', 'phone', 'eventType', 'eventDate', 'eventTime', 'location', 'guestCount', 'budget', 'message', 'pageUrl', 'submittedAt']
+
+async function saveToNetlifyForms(lead, siteUrl, fetchImpl = fetch) {
+  const body = new URLSearchParams({ 'form-name': FORM_NAME })
+  for (const field of FORM_FIELDS) body.set(field, lead[field] || '')
+  body.set('consent', lead.smsEmailConsent ? 'yes' : 'no')
+  const response = await fetchImpl(`${siteUrl.replace(/\/$/, '')}/booking-inquiry-form.html`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+    redirect: 'manual',
+  })
+  if (response.status >= 400) throw new Error(`Netlify Forms save failed: ${response.status}`)
 }
 
-function buildInitialSms(lead) {
-  const date = lead.eventDate ? ` for ${lead.eventDate}` : ''
-  const location = lead.location ? ` in ${lead.location}` : ''
+// Booking alert email via Resend (Handyman, 2026-11-29): Netlify's own form email never arrived, so the
+// function sends the alert itself. Fail-open: the booking is already saved in Netlify Forms.
+// Env: RESEND_API_KEY (sending-only key), optional BOOKING_ALERT_TO / BOOKING_ALERT_FROM.
+const ALERT_TO = 'uchpromo@gmail.com'
+const ALERT_FROM = 'DJ UCH Bookings <bookings@djuch.com>'
 
-  return [
-    `Hi ${lead.firstName}, this is DJ UCH's team.`,
-    `Got your inquiry${date}${location}.`,
-    'Is this still the best number to coordinate availability?',
-    'Reply STOP to opt out.',
-  ].join(' ')
-}
-
-function escapeHtml(value) {
-  return String(value || '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;')
-}
-
-function buildInternalEmailHtml(lead) {
+function bookingAlertEmail(lead, env = process.env) {
+  const oneLine = (value) => String(value || '').replace(/[\r\n]+/g, ' ').trim()
   const rows = [
-    ['Name', lead.fullName],
-    ['Email', lead.email],
-    ['Phone', lead.phone],
-    ['Experience', lead.eventType],
-    ['Event Date', lead.eventDate],
-    ['Event Time', lead.eventTime],
-    ['Location', lead.location],
-    ['Guest Count', lead.guestCount],
-    ['Budget', lead.budget],
-    ['Submitted', lead.submittedAt],
-    ['Page URL', lead.pageUrl],
-  ].filter(([, value]) => value)
-
-  return `
-    <h2>New DJ UCH booking inquiry</h2>
-    <table cellpadding="6" cellspacing="0" style="border-collapse:collapse">
-      ${rows.map(([label, value]) => `
-        <tr>
-          <td style="font-weight:bold;vertical-align:top">${escapeHtml(label)}</td>
-          <td>${escapeHtml(value)}</td>
-        </tr>
-      `).join('')}
-    </table>
-    <h3>Message</h3>
-    <p style="white-space:pre-wrap">${escapeHtml(lead.message)}</p>
-  `
-}
-
-function buildInternalEmailSubject(lead) {
-  const name = lead.fullName || 'New lead'
-  const date = lead.eventDate ? ` - ${lead.eventDate}` : ''
-  return `New DJ UCH booking inquiry: ${name}${date}`
-}
-
-async function ghlRequest(path, token, options) {
-  const response = await fetch(`${ghlApiBase}${path}`, {
-    ...options,
-    headers: {
-      ...ghlHeaders(token),
-      ...options.headers,
-    },
-  })
-
-  const text = await response.text().catch(() => '')
-  let body = null
-
-  if (text) {
-    try {
-      body = JSON.parse(text)
-    } catch {
-      body = { raw: text }
-    }
+    ['Name', lead.fullName], ['Email', lead.email], ['Phone', lead.phone],
+    ['Event type', lead.eventType], ['Event date', lead.eventDate], ['Start time', lead.eventTime],
+    ['Location', lead.location], ['Guests', lead.guestCount], ['Budget', lead.budget],
+    ['Consent to follow-up', lead.smsEmailConsent ? 'yes' : 'no'], ['Page', lead.pageUrl], ['Submitted', lead.submittedAt],
+  ]
+  const text = [
+    'New booking inquiry from djuch.com',
+    '',
+    ...rows.filter(([, v]) => v).map(([k, v]) => `${k}: ${oneLine(v)}`),
+    '',
+    'Message:',
+    lead.message,
+    '',
+    'Reply to this email to answer them directly. All bookings are also saved in Netlify > djuch > Forms > booking-inquiry.',
+  ].join('\n')
+  return {
+    from: env.BOOKING_ALERT_FROM || ALERT_FROM,
+    to: [env.BOOKING_ALERT_TO || ALERT_TO],
+    reply_to: lead.email,
+    subject: oneLine(`New booking inquiry: ${lead.fullName} – ${lead.eventType}, ${lead.eventDate}`).slice(0, 200),
+    text,
   }
-
-  if (!response.ok) {
-    const detail = typeof body?.raw === 'string' ? body.raw : JSON.stringify(body)
-    throw new Error(`HighLevel API ${path} failed: ${response.status} ${detail?.slice(0, 500) || ''}`)
-  }
-
-  return body
 }
 
-function getContactId(result) {
-  return result?.contact?.id || result?.id || result?.contactId || result?.data?.id || result?.data?.contact?.id
-}
-
-async function sendInternalEmailNotice(lead, token, locationId) {
-  if (process.env.GHL_SEND_INTERNAL_EMAIL === 'false') {
-    return
-  }
-
-  const notificationEmail = process.env.GHL_NOTIFICATION_EMAIL || 'uchpromo@gmail.com'
-
-  const contactResult = await ghlRequest('/contacts/upsert', token, {
-    method: 'POST',
-    body: JSON.stringify({
-      locationId,
-      firstName: 'DJ UCH',
-      lastName: 'Booking Notices',
-      name: 'DJ UCH Booking Notices',
-      email: notificationEmail,
-      source: 'DJ UCH Website Booking Notifications',
-      tags: ['DJUCH Internal Notification'],
-      customFields: [],
-    }),
-  })
-
-  const contactId = getContactId(contactResult)
-
-  if (!contactId) {
-    throw new Error('HighLevel notification contact upsert succeeded but did not return a contact id')
-  }
-
-  await ghlRequest('/conversations/messages', token, {
-    method: 'POST',
-    body: JSON.stringify({
-      type: 'Email',
-      contactId,
-      locationId,
-      emailTo: notificationEmail,
-      subject: buildInternalEmailSubject(lead),
-      html: buildInternalEmailHtml(lead),
-    }),
-  })
-}
-
-async function sendToHighLevelApi(lead) {
-  const token = process.env.GHL_API_TOKEN
-  const locationId = process.env.GHL_LOCATION_ID
-
-  if (!token || !locationId) {
+async function sendBookingAlert(lead, env = process.env, fetchImpl = fetch) {
+  if (!env.RESEND_API_KEY) {
+    console.error('Booking alert not sent: RESEND_API_KEY is not set (booking is saved in Netlify Forms)')
     return false
   }
-
-  const contactResult = await ghlRequest('/contacts/upsert', token, {
-    method: 'POST',
-    body: JSON.stringify({
-      locationId,
-      firstName: lead.firstName,
-      lastName: lead.lastName,
-      name: lead.fullName,
-      email: lead.email,
-      phone: lead.phone,
-      source: 'DJ UCH Website Booking Form',
-      tags: lead.tags,
-      customFields: [],
-    }),
-  })
-
-  const contactId = getContactId(contactResult)
-
-  if (!contactId) {
-    throw new Error('HighLevel contact upsert succeeded but did not return a contact id')
-  }
-
-  await ghlRequest(`/contacts/${contactId}/notes`, token, {
-    method: 'POST',
-    body: JSON.stringify({
-      body: buildBookingNote(lead),
-    }),
-  })
-
-  if (process.env.GHL_SEND_INITIAL_SMS !== 'false') {
-    try {
-      await ghlRequest('/conversations/messages', token, {
-        method: 'POST',
-        body: JSON.stringify({
-          type: 'SMS',
-          contactId,
-          locationId,
-          message: process.env.GHL_INITIAL_SMS_MESSAGE || buildInitialSms(lead),
-        }),
-      })
-    } catch (error) {
-      console.error(error)
-    }
-  }
-
   try {
-    await sendInternalEmailNotice(lead, token, locationId)
+    const response = await fetchImpl('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(bookingAlertEmail(lead, env)),
+    })
+    if (!response.ok) throw new Error(`Resend responded ${response.status}`)
+    const { id } = await response.json().catch(() => ({}))
+    console.log(`Booking alert sent (resend id ${id || 'unknown'})`)
+    return true
   } catch (error) {
-    console.error(error)
-  }
-
-  return true
-}
-
-async function sendToHighLevelWebhook(lead) {
-  const webhookUrl = process.env.GHL_BOOKING_WEBHOOK_URL
-
-  if (!webhookUrl) {
+    console.error('Booking alert failed (booking is saved in Netlify Forms):', error instanceof Error ? error.message : error)
     return false
   }
-
-  const response = await fetch(webhookUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'User-Agent': 'djuch-website-booking-form/1.0',
-    },
-    body: JSON.stringify({
-      event: 'booking_inquiry.created',
-      ...lead,
-      lead,
-    }),
-  })
-
-  if (!response.ok) {
-    const text = await response.text().catch(() => '')
-    throw new Error(`GoHighLevel webhook failed: ${response.status} ${text.slice(0, 500)}`)
-  }
-
-  return true
 }
 
+exports.saveToNetlifyForms = saveToNetlifyForms
+exports.bookingAlertEmail = bookingAlertEmail
+exports.sendBookingAlert = sendBookingAlert
 exports.handler = async function handler(event) {
   const origin = event.headers?.origin || event.headers?.Origin || ''
 
@@ -361,17 +194,12 @@ exports.handler = async function handler(event) {
   }
 
   try {
-    const sentToApi = await sendToHighLevelApi(lead)
-    const sentToWebhook = sentToApi ? false : await sendToHighLevelWebhook(lead)
-
-    if (!sentToApi && !sentToWebhook) {
-      console.error('Missing HighLevel API and webhook configuration')
-      return json(503, { error: 'Booking intake is not configured yet' }, origin)
-    }
+    await saveToNetlifyForms(lead, process.env.URL || 'https://djuch.com')
   } catch (error) {
     console.error(error)
     return json(502, { error: 'Booking intake failed' }, origin)
   }
 
+  await sendBookingAlert(lead)
   return json(200, { ok: true }, origin)
 }
